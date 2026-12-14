@@ -42,6 +42,28 @@ export type ReplyOutcome = {
   toolUses: ToolUse[];
 };
 
+// One spelling of a web address, for telling the same one apart from a
+// lookalike: as the URL parser writes it, without the fragment, which never
+// reaches a server. Anything that isn't an address comes back as it was, and
+// matches nothing.
+export function sameUrl(raw: string): string {
+  try {
+    const u = new URL(raw.trim());
+    u.hash = "";
+    return u.href;
+  } catch {
+    return raw;
+  }
+}
+
+// Every http(s) address in a piece of text, as sameUrl spells it. Trailing
+// punctuation that is more likely the sentence's than the address's is
+// dropped ("see https://example.com." is about example.com).
+export function urlsIn(text: string): string[] {
+  const found = text.match(/https?:\/\/[^\s<>"'`]+/g) ?? [];
+  return found.map((u) => sameUrl(u.replace(/[.,;:!?)\]]+$/, "")));
+}
+
 export function runReply(
   env: Env,
   model: string,
@@ -80,8 +102,18 @@ export function runReply(
       const schemas = toolSchemas(opts.tools);
       // Once a tool has brought text in from outside the chat (a web page,
       // search results), a tool that acts for the person is withheld for the
-      // rest of the reply: a page could tell the model to call it.
+      // rest of the reply: a page could tell the model to call it. And a
+      // tool that fetches an address only gets addresses the person wrote
+      // (in any of their turns) or a search returned: a page could just as
+      // well tell the model to fetch one of its own, carrying the person's
+      // memory notes in the query string.
       let tainted = false;
+      const knownUrls = new Set<string>();
+      for (const t of turns) {
+        if (t.role !== "user") continue;
+        const text = typeof t.content === "string" ? t.content : t.content.map((p) => (p.type === "text" ? p.text : "")).join("\n");
+        for (const u of urlsIn(text)) knownUrls.add(u);
+      }
       // The reply's own text is whatever the last round said; text from a
       // round that ended in a tool call is the model talking to itself.
       for (let round = 0; round <= config.tools.max_rounds; round++) {
@@ -179,6 +211,10 @@ export function runReply(
             step.label = `Skipped: ${tool.label(args)}`;
             result =
               "This tool is off for the rest of this reply, because the reply has read something from the web. Nothing was saved. If the person asked for it, tell them to ask again in their next message, without a web search.";
+          } else if (tool.urlArg && tainted && !knownUrls.has(sameUrl(String(args[tool.urlArg] ?? "")))) {
+            step.label = `Skipped: ${tool.label(args)}`;
+            result =
+              "That address wasn't read. This reply has already read something from the web, and from then on only addresses the person gave or a search returned can be read. If the person wants this one read, tell them to paste the address in their next message.";
           } else {
             if (tool.external) tainted = true;
             // Recorded whether or not it works. A search that came back empty
@@ -196,6 +232,8 @@ export function runReply(
               use.costUsd = out.costUsd;
               use.ok = out.ok !== false;
               step.links = out.links;
+              // What a search found is the person's to have read.
+              for (const l of out.links ?? []) knownUrls.add(sameUrl(l.url));
             } catch (err) {
               use.ok = false;
               result = `The tool failed: ${(err as Error).message}`;

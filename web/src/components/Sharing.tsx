@@ -96,7 +96,9 @@ export function SharingPanel({ target: t, onClose }: { target: SharingTarget; on
       const result = await action();
       if (result.roster) t.onRoster(result.roster);
       setNeedsInvite(null);
-      setNote(result.waitingFor ? `Invite sent. It'll be waiting for ${result.waitingFor} when they sign in.` : (done ?? null));
+      // The same words whether or not the address has an account: the
+      // worker doesn't say, so that sharing can't be used to find out.
+      setNote(result.waitingFor ? `Shared with ${result.waitingFor}. It'll be there when they next sign in.` : (done ?? null));
       return result;
     } catch (err) {
       if (err instanceof ApiError && err.code === "needs_invite" && invite) {
@@ -398,10 +400,10 @@ export function SharingPanel({ target: t, onClose }: { target: SharingTarget; on
       {needsInvite ? (
         <div className="share-invite">
           <p>
-            <strong>{needsInvite.email}</strong> isn't on Lechuga yet.{" "}
+            <strong>{needsInvite.email}</strong> may not be on Lechuga yet.{" "}
             {needsInvite.remaining > 0
-              ? `Use one of your ${needsInvite.remaining} ${needsInvite.remaining === 1 ? "invite" : "invites"} to bring them in?`
-              : "You'd need an invite to bring them in, and you have none left."}
+              ? `If they aren't, this uses one of your ${needsInvite.remaining} ${needsInvite.remaining === 1 ? "invite" : "invites"} to bring them in. Go ahead?`
+              : "If they aren't, you'd need an invite to bring them in, and you have none left. If they are, share with their username instead."}
           </p>
           <div className="modal-actions">
             <button type="button" onClick={() => setNeedsInvite(null)} disabled={busy}>

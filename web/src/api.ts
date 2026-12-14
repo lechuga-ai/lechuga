@@ -74,8 +74,11 @@ export type Model = {
   // What to send this model for each of our effort settings, when it isn't
   // low/medium/high as is (worker/src/gateway.ts). The browser doesn't use it.
   reasoning_effort?: Record<string, string>;
-  // No longer offered; listed only so old chats on it show its name.
+  // No longer offered; listed only so old chats on it show its name. The
+  // server moves such chats to replaced_by on its own (worker/src/models.ts),
+  // so the browser never sees a chat on one of these any more.
   retired?: boolean;
+  replaced_by?: string;
   credit_per_million_prompt_tokens: number;
   credit_per_million_completion_tokens: number;
 };

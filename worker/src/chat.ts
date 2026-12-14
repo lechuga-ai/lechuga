@@ -12,12 +12,12 @@ import { accountState, costUsdFor, creditsEnforced, creditsFor, estimateTokens, 
 import { composeMessage, estimateMessageTokens, looksLikeImage, looksLikeText, modelContent, splitMessage, type Attachment, type ContentPart } from "./attachments";
 import { SUMMARY_PREAMBLE, SUMMARY_REQUEST, isSummary, sinceLastSummary, summaryText, wrapSummary } from "./summary";
 import { chatAccess, listChats, peopleByIds, roster, startedAndKept } from "./sharing";
+import { CURRENT_MODEL_IDS, DEFAULT_MODEL } from "./models";
 import config from "../config.json";
 
 const PUBLIC = config.public_chats;
-const DEFAULT_MODEL = config.models[0].id;
 // New chats can only start on a current model (see ModelConfig.retired).
-const MODEL_IDS = new Set(config.models.filter((m) => !("retired" in m && m.retired)).map((m) => m.id));
+const MODEL_IDS = CURRENT_MODEL_IDS;
 const MAX_MESSAGE_CHARS = 32000;
 // Keeps one account from using up the AI Gateway's daily spend cap for
 // everyone, including where credits aren't enforced yet (credits.ts). Per
@@ -127,16 +127,20 @@ chat.get("/chats/search", async (c) => {
 
   const mine = await listChats(c.env, userId);
   const seen = new Set(mine.map((ch) => ch.id));
-  // Public chats that matched and aren't already in my list.
+  // Public chats that matched and aren't already in my list. D1 takes at
+  // most 100 bound values in one statement, and the hits above can name
+  // far more chats than that, so only the most recently written-in ones
+  // are asked about; the list is cut to 50 below anyway.
+  const hitIds = [...snippetOf.keys()].slice(0, 90 - words.length);
   const extra = seat
     ? []
     : (
         await c.env.DB.prepare(
-          `SELECT c.* FROM chats c WHERE c.visibility = 'public' AND (c.id IN (${[...snippetOf.keys()].map(() => "?").join(",") || "''"})
-           OR ${words.map((_, i) => `lower(c.title) LIKE ?${snippetOf.size + i + 1} ESCAPE '\\'`).join(" AND ")})
+          `SELECT c.* FROM chats c WHERE c.visibility = 'public' AND (c.id IN (${hitIds.map(() => "?").join(",") || "''"})
+           OR ${words.map((_, i) => `lower(c.title) LIKE ?${hitIds.length + i + 1} ESCAPE '\\'`).join(" AND ")})
            ORDER BY c.updated_at DESC LIMIT 50`
         )
-          .bind(...snippetOf.keys(), ...words.map(like))
+          .bind(...hitIds, ...words.map(like))
           .all<ChatRow>()
       ).results.filter((ch) => !seen.has(ch.id));
   const matches = [...mine, ...extra]
@@ -292,10 +296,11 @@ chat.post("/chats/:id/messages", async (c) => {
   // every later turn until the history budget drops them.
   const attachments: Attachment[] = [];
   const vision = config.models.some((m) => m.id === chatRow.model && "vision" in m && m.vision);
+  const seeing = config.models.find((m) => "vision" in m && m.vision && !("retired" in m && m.retired))?.label;
   for (const raw of Array.isArray(body?.attachments) ? body.attachments : []) {
     if (typeof raw?.name !== "string" || typeof raw?.text !== "string" || !raw.text.trim()) continue;
     if (raw.image === true) {
-      if (!vision) return c.json({ error: "this chat's model can't read pictures. Start a new chat on GLM 5.3 Flash, which can." }, 400);
+      if (!vision) return c.json({ error: `this chat's model can't read pictures.${seeing ? ` Start a new chat on ${seeing}, which can.` : ""}` }, 400);
       if (!looksLikeImage(raw.text) || raw.text.length > LIMITS.image_chars) return c.json({ error: `${raw.name} isn't a picture we can use` }, 400);
       attachments.push({ name: raw.name, text: raw.text, image: true });
       continue;

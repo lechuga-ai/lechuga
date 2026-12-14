@@ -128,8 +128,11 @@ export default function App({ me, onSignOut }: Props) {
     navigate(`/c/${id}`);
   }
 
-  // From a bot's dots in the sidebar: the start page, with that bot.
+  // From the sidebar, the New chat button or a bot's dots: the start page,
+  // with that bot. On a phone the drawer closes so the box to type in is
+  // right there; on a wide screen the sidebar is docked and this is a no-op.
   function handleNewChat(botId: string) {
+    setDrawerOpen(false);
     selectBot(botId);
   }
 
@@ -194,6 +197,7 @@ export default function App({ me, onSignOut }: Props) {
         open={drawerOpen}
         onSelect={selectChat}
         onNewChat={handleNewChat}
+        selectedBotId={selectedBot?.id ?? null}
         onDelete={handleDelete}
         me={me}
         balance={balance}

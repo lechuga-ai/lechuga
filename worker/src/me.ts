@@ -2,12 +2,21 @@ import { Hono } from "hono";
 import type { AppEnv } from "./types";
 import { checkUsernameFormat, normalizeUsername } from "./username";
 import { creditsEnforced } from "./credits";
+import { claimPendingShares } from "./sharing";
+import { claimPendingBotShares } from "./bots";
+import { normalizeEmail } from "./invites";
 import config from "../config.json";
 
 // The signed-in user's own profile: who am I, and the one-time username step.
 export const me = new Hono<AppEnv>();
 
 me.get("/", async (c) => {
+  // Shares made to my address while I wasn't looking (sharing.ts, bots.ts:
+  // a share by email always waits, so that the sharer learns nothing about
+  // the address) come in here, on every load of who-am-I. Two indexed
+  // lookups by email, almost always empty.
+  const email = normalizeEmail(c.get("userEmail"));
+  if (email) await Promise.all([claimPendingShares(c.env, c.get("userId"), email), claimPendingBotShares(c.env, c.get("userId"), email)]);
   const row = await c.env.DB.prepare(
     `SELECT u.name, u.username, u.username_set_at, u.invites_remaining, u.balance, u.subscription_status, u.terms_accepted_at, u.terms_version, a.updated_at AS photo
      FROM user u LEFT JOIN avatars a ON a.user_id = u.id WHERE u.id = ?`

@@ -172,6 +172,24 @@ export function publicPointerEmail(opts: { sharerName: string; what: "chat" | "b
   };
 }
 
+// To an address that asked for a sign-in link or code but has no account.
+// The sign-in page answers every address the same way (auth.ts), so that it
+// can't be used to find out who's on Lechuga; this is where someone who
+// isn't finds out. Sent once a day per address at most (notify.ts).
+export function noAccountEmail(opts: { baseUrl: string }): EmailContent {
+  return {
+    subject: "There's no Lechuga account for this address",
+    text: [
+      "Someone asked to sign in to Lechuga with this address, but there's no account for it, so no sign-in link or code was sent.",
+      "",
+      "Lechuga is invite only while it's small. If a friend already uses it, they can invite you from the menu behind their name; or ask us for an invite from the sign-in page:",
+      `${opts.baseUrl}/`,
+      "",
+      "If this wasn't you, there's nothing to do.",
+    ].join("\n"),
+  };
+}
+
 export function requestReceivedEmail(): EmailContent {
   return {
     subject: "We got your request",

@@ -215,6 +215,36 @@ button {
   display: block;
 }
 
+/* "+ New chat", at the top of the sidebar: the one loud button there, so a
+   thumb finds it first on a phone. */
+.new-chat-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border: none;
+  border-radius: 10px;
+  background: var(--accent);
+  color: #ffffff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.new-chat-btn:hover {
+  filter: brightness(1.06);
+}
+
+.new-chat-plus {
+  font-size: 18px;
+  line-height: 1;
+  font-weight: 500;
+}
+
 /* "+ New bot", under the search box: quiet, the opposite of New chat. */
 .new-bot-btn {
   display: flex;

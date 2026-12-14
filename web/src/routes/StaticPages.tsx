@@ -84,6 +84,30 @@ type NewsEntry = { date: string; title: string; intro: string; items: { lead: st
 
 const NEWS: NewsEntry[] = [
   {
+    date: "December 13, 2026",
+    title: "A new default, two new models, and New chat where you can always reach it",
+    intro:
+      "Cloudflare switched off GLM 5.3 Flash and Kimi K2.7 Code on November 20, so chats on them stopped answering. DeepSeek V4.1 Flash is the default now, and two models join the list.",
+    items: [
+      {
+        lead: "DeepSeek V4.1 Flash is the default.",
+        text: "It scored a little higher than Flash on the independent tests all along. Every chat that was on Flash carries on with DeepSeek, and every chat that was on Kimi carries on with GLM 5.3, from your next message; nothing you wrote is touched. Replies cost DeepSeek's rate, about twice Flash's.",
+      },
+      {
+        lead: "Inkling 2 Small.",
+        text: "New in November from Thinking Machines. It scores about the same as DeepSeek at about the same price, can look at pictures, and can hold a very long chat. On low effort it skips its thinking entirely, like Flash did.",
+      },
+      {
+        lead: "Gemma 4 26B.",
+        text: "Google's small open model, the cheapest here at about a quarter of DeepSeek's price, and it can look at pictures. It takes no effort setting, so the menu beside it makes no difference.",
+      },
+      {
+        lead: "New chat, at the top of the list.",
+        text: "A New chat button now sits above your chats on the left, in the app and on the phone, and starts a chat with the bot you're on. The dots beside each bot still start one with that bot.",
+      },
+    ],
+  },
+  {
     date: "October 29, 2026",
     title: "Two more models, a newer DeepSeek, and all of them can see",
     intro:

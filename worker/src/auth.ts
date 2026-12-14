@@ -8,8 +8,12 @@ import { applyOnce } from "./credits";
 import { passesBotCheck } from "./turnstile";
 import { claimPendingShares } from "./sharing";
 import { claimPendingBotShares } from "./bots";
+import { emailHash, notify } from "./notify";
+import { noAccountEmail } from "./email/templates";
 import config from "../config.json";
 import { APP_ORIGINS } from "./native-app";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 // Better Auth is mounted under this path; the SPA's client uses the same
 // default, so nothing on the web side needs to know it.
@@ -131,9 +135,14 @@ export function createAuth(env: Env) {
     },
 
     hooks: {
-      // Refuse link and code requests for uninvited emails before any mail
-      // goes out. The same wording for every refused address: it says the
-      // site is invite only, not whether the address is known.
+      // Link and code requests for uninvited emails send no link or code.
+      // They answer exactly as an invited one does, though: a refusal would
+      // say which addresses have accounts, to anyone who cared to ask, five
+      // times a minute. Instead the address itself is told by email that
+      // there's no account for it, once a day at most, and the person at
+      // the keyboard sees "check your email" either way. Returning from a
+      // before hook ends the request with that as its answer; the plugins'
+      // own success shapes are returned so the client is none the wiser.
       before: createAuthMiddleware(async (ctx) => {
         if (!SIGN_IN_STARTS.has(ctx.path)) return;
         if (ctx.path === CODE_PATH && !(await passesBotCheck(env, ctx.headers ?? new Headers()))) {
@@ -142,7 +151,19 @@ export function createAuth(env: Env) {
         const email = normalizeEmail((ctx.body as { email?: unknown } | undefined)?.email);
         if (!email) return;
         if (await allowed(email)) return;
-        throw new APIError("FORBIDDEN", { code: "INVITE_ONLY", message: "Lechuga is invite only" });
+        try {
+          await notify(env, {
+            senderId: null,
+            recipient: await emailHash(env, email),
+            ref: "no-account",
+            to: email,
+            mail: noAccountEmail({ baseUrl: env.BASE_URL }),
+            repeatAfterMs: DAY_MS,
+          });
+        } catch (err) {
+          console.error("no-account note failed", err);
+        }
+        return ctx.path === MAGIC_LINK_PATH ? { status: true } : { success: true };
       }),
     },
 

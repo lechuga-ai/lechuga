@@ -3,8 +3,9 @@ import type { AppEnv, BotRow, ChatRow, Env } from "./types";
 import { collectText, streamChat } from "./gateway";
 import { peopleByIds, type Person } from "./sharing";
 import { createInvite, lapsedInviteFrom, normalizeEmail, pendingInviteFor } from "./invites";
-import { sendEmail } from "./email";
 import { botSharedEmail } from "./email/templates";
+import { CURRENT_MODEL_IDS, DEFAULT_MODEL, withCurrentModel } from "./models";
+import { notify } from "./notify";
 import config from "../config.json";
 
 // Bots (migrations 0013, 0014): a name, a soul, a model, an owner. Every
@@ -23,9 +24,11 @@ import config from "../config.json";
 // bot's owner is the payer.
 
 const DEFAULT_NAME = "Seed";
-const DRAFT_MODEL = config.models[0].id;
-const MODEL_IDS = new Set(config.models.filter((m) => !("retired" in m && m.retired)).map((m) => m.id));
+// Soul drafts run on the default model; a bot may be put on any current one.
+const DRAFT_MODEL = DEFAULT_MODEL;
+const MODEL_IDS = CURRENT_MODEL_IDS;
 const NAME_MAX = 40;
+const BOTS_MAX = config.limits.bots_per_account;
 const SOUL_MAX = config.limits.memory_chars;
 
 export type BotRole = "owner" | "member";
@@ -66,7 +69,8 @@ export async function listBots(env: Env, userId: string, seat = false): Promise<
       .bind(userId)
       .all<{ bot_id: string; user_id: string }>(),
   ]);
-  const bots: BotView[] = [...mine.map((b) => ({ ...b, role: "owner" as const })), ...shared.map((b) => ({ ...b, role: "member" as const }))];
+  // Each on the model it runs on today (models.ts), as everywhere a bot is read.
+  const bots: BotView[] = [...mine.map((b) => ({ ...withCurrentModel(b), role: "owner" as const })), ...shared.map((b) => ({ ...withCurrentModel(b), role: "member" as const }))];
   const membersOf = new Map<string, string[]>();
   for (const r of memberRows) membersOf.set(r.bot_id, [...(membersOf.get(r.bot_id) ?? []), r.user_id]);
   const withPeople = bots.filter((b) => membersOf.has(b.id));
@@ -95,7 +99,7 @@ export async function defaultBot(env: Env, userId: string): Promise<BotRow> {
 export async function botFor(env: Env, chat: ChatRow): Promise<BotRow> {
   if (chat.bot_id) {
     const bot = await env.DB.prepare("SELECT * FROM bots WHERE id = ?").bind(chat.bot_id).first<BotRow>();
-    if (bot) return bot;
+    if (bot) return withCurrentModel(bot);
   }
   return defaultBot(env, chat.user_id);
 }
@@ -111,7 +115,7 @@ export async function botAccess(env: Env, botId: string, userId: string, seat: b
   )
     .bind(botId, userId, seat ? 1 : 0)
     .first<BotRow>();
-  return bot ? { bot, role: bot.user_id === userId ? "owner" : "member" } : null;
+  return bot ? { bot: withCurrentModel(bot), role: bot.user_id === userId ? "owner" : "member" } : null;
 }
 
 export async function botRoster(env: Env, bot: BotRow, forOwner: boolean): Promise<BotRoster> {
@@ -193,6 +197,10 @@ bots.post("/", async (c) => {
   const model = typeof body?.model === "string" && MODEL_IDS.has(body.model) ? body.model : null;
   const userId = c.get("userId");
   await defaultBot(c.env, userId);
+  // A ceiling, because every bot made is a model call we pay for (the soul
+  // draft below), and the gateway's daily spend cap is everyone's.
+  const have = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM bots WHERE user_id = ?").bind(userId).first<{ n: number }>();
+  if ((have?.n ?? 0) >= BOTS_MAX) return c.json({ error: `that's ${BOTS_MAX} bots already, the most one account can have; delete one to make another` }, 400);
   const now = Date.now();
   const bot: BotView = { id: crypto.randomUUID(), user_id: userId, name, soul: "", model, is_default: 0, guarded: 0, visibility: "private", created_at: now, updated_at: now, role: "owner" };
   await c.env.DB.prepare("INSERT INTO bots (id, user_id, name, soul, model, is_default, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)")
@@ -294,31 +302,51 @@ bots.post("/:id/members", async (c) => {
   }
 
   const sharerName = c.get("username") ? `@${c.get("username")}` : c.get("userName") || "Someone";
-  let target: { id: string; email: string } | null;
   if (who.includes("@")) {
+    // By address, the share waits whether or not the address has an
+    // account, and the answer is the same either way (the reasoning is
+    // with the chat version, sharing.ts). Picked up when that account next
+    // loads (me.ts).
     const email = normalizeEmail(who);
     if (!email) return c.json({ error: "that doesn't look like an email address" }, 400);
-    target = await c.env.DB.prepare("SELECT id, email FROM user WHERE lower(email) = ?").bind(email).first<{ id: string; email: string }>();
-    if (!target) {
-      const waiting = await c.env.DB.prepare("SELECT 1 AS one FROM bot_pending_shares WHERE bot_id = ? AND email = ?").bind(bot.id, email).first();
-      if (waiting) return c.json({ error: "this bot is already waiting for that address" }, 400);
-      if (!(await pendingInviteFor(c.env, email))) {
-        if (body?.useInvite !== true && !(await lapsedInviteFrom(c.env, userId, email))) {
-          const me = await c.env.DB.prepare("SELECT invites_remaining FROM user WHERE id = ?").bind(userId).first<{ invites_remaining: number }>();
-          return c.json({ error: "that address doesn't have an account yet", code: "needs_invite", invitesRemaining: me?.invites_remaining ?? 0 }, 409);
+    const known = await c.env.DB.prepare("SELECT id, email FROM user WHERE lower(email) = ? AND seat_of IS NULL").bind(email).first<{ id: string; email: string }>();
+    if (known?.id === userId) return c.json({ error: "that's you" }, 400);
+    const [waiting, already] = await Promise.all([
+      c.env.DB.prepare("SELECT 1 AS one FROM bot_pending_shares WHERE bot_id = ? AND email = ?").bind(bot.id, email).first(),
+      known ? c.env.DB.prepare("SELECT 1 AS one FROM bot_members WHERE bot_id = ? AND user_id = ? AND removed_at IS NULL").bind(bot.id, known.id).first() : null,
+    ]);
+    if (waiting || already) return c.json({ error: "this bot is already shared with, or waiting for, that address" }, 400);
+    if (!(await pendingInviteFor(c.env, email))) {
+      if (!(await lapsedInviteFrom(c.env, userId, email))) {
+        const me = await c.env.DB.prepare("SELECT invites_remaining FROM user WHERE id = ?").bind(userId).first<{ invites_remaining: number }>();
+        if (body?.useInvite !== true || (me?.invites_remaining ?? 0) <= 0) {
+          return c.json({ error: "that address may not have an account yet", code: "needs_invite", invitesRemaining: me?.invites_remaining ?? 0 }, 409);
         }
+      }
+      if (!known) {
         const invited = await createInvite(c.env, { email, inviterId: userId, inviterName: sharerName, sharedChat: true });
         if (!invited.ok) return c.json({ error: invited.reason }, 400);
       }
-      await c.env.DB.prepare("INSERT INTO bot_pending_shares (id, bot_id, email, added_by, created_at) VALUES (?, ?, ?, ?, ?)")
-        .bind(crypto.randomUUID(), bot.id, email, userId, Date.now())
-        .run();
-      return c.json({ roster: await botRoster(c.env, bot, true), waitingFor: email });
     }
-  } else {
-    target = await c.env.DB.prepare("SELECT id, email FROM user WHERE lower(username) = ?").bind(who.toLowerCase()).first<{ id: string; email: string }>();
-    if (!target) return c.json({ error: `nobody here goes by @${who}` }, 404);
+    await c.env.DB.prepare("INSERT INTO bot_pending_shares (id, bot_id, email, added_by, created_at) VALUES (?, ?, ?, ?, ?)")
+      .bind(crypto.randomUUID(), bot.id, email, userId, Date.now())
+      .run();
+    if (known) {
+      c.executionCtx.waitUntil(
+        notify(c.env, {
+          senderId: userId,
+          recipient: known.id,
+          ref: `bot:${bot.id}`,
+          to: known.email,
+          mail: botSharedEmail({ sharerName, botName: bot.name, url: `${c.env.BASE_URL}/` }),
+        }).catch((err) => console.error("bot share email failed", err))
+      );
+    }
+    return c.json({ roster: await botRoster(c.env, bot, true), waitingFor: email });
   }
+
+  const target = await c.env.DB.prepare("SELECT id, email FROM user WHERE lower(username) = ?").bind(who.toLowerCase()).first<{ id: string; email: string }>();
+  if (!target) return c.json({ error: `nobody here goes by @${who}` }, 404);
 
   if (target.id === userId) return c.json({ error: "that's you" }, 400);
   // A seat (seats.ts) goes where the account that made it puts it, nowhere else.
@@ -335,9 +363,16 @@ bots.post("/:id/members", async (c) => {
     : c.env.DB.prepare("INSERT INTO bot_members (bot_id, user_id, added_by, added_at) VALUES (?, ?, ?, ?)").bind(bot.id, target.id, userId, now)
   ).run();
   // A seat's address gets no mail; its owner hands over the news in person.
+  // Anyone else is told once per bot, and so many a day per sender (notify.ts).
   if (!seat?.seat_of) {
     c.executionCtx.waitUntil(
-      sendEmail(c.env, { to: target.email, ...botSharedEmail({ sharerName, botName: bot.name, url: `${c.env.BASE_URL}/` }) }).catch((err) => console.error("bot share email failed", err))
+      notify(c.env, {
+        senderId: userId,
+        recipient: target.id,
+        ref: `bot:${bot.id}`,
+        to: target.email,
+        mail: botSharedEmail({ sharerName, botName: bot.name, url: `${c.env.BASE_URL}/` }),
+      }).catch((err) => console.error("bot share email failed", err))
     );
   }
   return c.json({ roster: await botRoster(c.env, bot, true) });

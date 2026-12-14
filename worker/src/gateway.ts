@@ -116,8 +116,9 @@ export async function streamChat(
 // high, which GLM takes as they are. A model whose config entry has a
 // reasoning_effort map gets the mapped value instead (Qwen's top setting is
 // "xhigh"; DeepSeek has no medium, so ours becomes its high and our high its
-// max), and an effort the map leaves out is not sent at all (Kimi K2.7 Code
-// always thinks and takes no effort setting).
+// max; Inkling's "none" is our low), and an effort the map leaves out is not
+// sent at all (an empty map, as on Gemma, means the model takes no effort
+// setting).
 function reasoningEffort(model: string, effort?: string): { reasoning_effort?: string } {
   if (!effort) return {};
   const entry = config.models.find((m) => m.id === model);
