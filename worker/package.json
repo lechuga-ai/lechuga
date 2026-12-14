@@ -69,6 +69,9 @@
     "db:migrate:local:0020": "wrangler d1 execute lechuga-dev --local --file=src/db/0020_indexes_rate_limit.sql",
     "db:migrate:dev:0020": "wrangler d1 execute lechuga-dev --env dev --remote --file=src/db/0020_indexes_rate_limit.sql",
     "db:migrate:prod:0020": "wrangler d1 execute lechuga-prod --env prod --remote --file=src/db/0020_indexes_rate_limit.sql",
+    "db:migrate:local:0021": "wrangler d1 execute lechuga-dev --local --file=src/db/0021_abuse_caps.sql",
+    "db:migrate:dev:0021": "wrangler d1 execute lechuga-dev --env dev --remote --file=src/db/0021_abuse_caps.sql",
+    "db:migrate:prod:0021": "wrangler d1 execute lechuga-prod --env prod --remote --file=src/db/0021_abuse_caps.sql",
     "db:check:local": "wrangler d1 execute lechuga-dev --local --file=src/db/check_balances.sql",
     "db:check:dev": "wrangler d1 execute lechuga-dev --env dev --remote --file=src/db/check_balances.sql",
     "db:check:prod": "wrangler d1 execute lechuga-prod --env prod --remote --file=src/db/check_balances.sql"

@@ -4,7 +4,7 @@ import { chatAccess, peopleByIds, type Person } from "./sharing";
 import { botAccess, botFor, type BotView } from "./bots";
 import { splitMessage } from "./attachments";
 import { normalizeEmail } from "./invites";
-import { sendEmail } from "./email";
+import { notify } from "./notify";
 import { publicPointerEmail } from "./email/templates";
 import config from "../config.json";
 
@@ -261,8 +261,12 @@ async function pointer(c: Context<AppEnv>, what: "chat" | "bot", title: string, 
   }
   if (target.id === userId) return c.json({ error: "that's you" }, 400);
   const sharerName = c.get("username") ? `@${c.get("username")}` : c.get("userName") || "Someone";
+  // Once per person per thing, and so many a day per sender (notify.ts):
+  // a nudge, not a channel.
   c.executionCtx.waitUntil(
-    sendEmail(c.env, { to: target.email, ...publicPointerEmail({ sharerName, what, title, url }) }).catch((err) => console.error("pointer email failed", err))
+    notify(c.env, { senderId: userId, recipient: target.id, ref: `pointer:${url}`, to: target.email, mail: publicPointerEmail({ sharerName, what, title, url }) }).catch((err) =>
+      console.error("pointer email failed", err)
+    )
   );
   return c.json({ ok: true, sentTo: who });
 }

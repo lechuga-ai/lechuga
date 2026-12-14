@@ -2,7 +2,8 @@ import { systemPrompt } from "./prompt";
 import { Hono } from "hono";
 import type { AppEnv, Env } from "./types";
 import { streamChat, textDeltaStream } from "./gateway";
-import { passesBotCheck } from "./turnstile";
+import { verifyTurnstile } from "./turnstile";
+import { today, visitorHash } from "./visitor";
 import config from "../config.json";
 
 // Public: one free chat from the home page, no account. This is the only
@@ -16,21 +17,15 @@ export const trial = new Hono<AppEnv>();
 const TRIAL = config.trial;
 const TRIAL_MODEL = config.models[0].id;
 
-function today(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
-// Salted with the auth secret and the day: can't be reversed to an address
-// by anyone who sees the table, and the same visitor looks different tomorrow.
-async function visitorHash(env: Env, ip: string, day: string): Promise<string> {
-  const data = new TextEncoder().encode(`${env.BETTER_AUTH_SECRET}:${day}:${ip}`);
-  const digest = await crypto.subtle.digest("SHA-256", data);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 trial.post("/", async (c) => {
   const ip = c.req.header("cf-connecting-ip") ?? "local";
-  if (!(await passesBotCheck(c.env, c.req.raw.headers))) {
+  // A real Turnstile token, from everyone. The native apps can't run
+  // Turnstile and are let through the other public forms on their Origin
+  // header (turnstile.ts), but an Origin header is anyone's to forge, and
+  // each call here costs us a model reply from a budget everyone shares; so
+  // the installed app has no free chat and its home page goes straight to
+  // sign-in (web/src/routes/HomePage.tsx).
+  if (!(await verifyTurnstile(c.env, c.req.header("x-captcha-response") ?? null, c.req.header("cf-connecting-ip") ?? null))) {
     return c.json({ error: "the bot check didn't pass; reload the page and try again" }, 403);
   }
 
@@ -44,8 +39,8 @@ trial.post("/", async (c) => {
   const day = today();
   const visitor = await visitorHash(c.env, ip, day);
   const [mine, everyone] = await c.env.DB.batch<{ n: number }>([
-    c.env.DB.prepare("SELECT COUNT(*) AS n FROM trial_uses WHERE day = ? AND visitor = ?").bind(day, visitor),
-    c.env.DB.prepare("SELECT COUNT(*) AS n FROM trial_uses WHERE day = ?").bind(day),
+    c.env.DB.prepare("SELECT COUNT(*) AS n FROM trial_uses WHERE kind = 'trial' AND day = ? AND visitor = ?").bind(day, visitor),
+    c.env.DB.prepare("SELECT COUNT(*) AS n FROM trial_uses WHERE kind = 'trial' AND day = ?").bind(day),
   ]);
   if ((mine.results[0]?.n ?? 0) >= TRIAL.per_visitor_per_day) {
     return c.json({ error: "that was your free chat for today", code: "trial_used" }, 429);
@@ -56,7 +51,7 @@ trial.post("/", async (c) => {
 
   // Counted before the model is called, so a request that fails halfway
   // still uses the visitor's turn and can't be retried in a loop.
-  await c.env.DB.prepare("INSERT INTO trial_uses (id, visitor, day, created_at) VALUES (?, ?, ?, ?)")
+  await c.env.DB.prepare("INSERT INTO trial_uses (id, visitor, day, kind, created_at) VALUES (?, ?, ?, 'trial', ?)")
     .bind(crypto.randomUUID(), visitor, day, Date.now())
     .run();
 

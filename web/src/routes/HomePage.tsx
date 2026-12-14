@@ -4,6 +4,7 @@ import { Composer } from "../components/Composer";
 import { SiteFooter } from "../components/SiteFooter";
 import { WhereItGoes } from "../components/WhereItGoes";
 import { randomEmptyLine } from "../emptyLine";
+import { NATIVE } from "../native";
 import type { Model } from "../api";
 import config from "../../../worker/config.json";
 
@@ -43,7 +44,7 @@ export const HOME_SECTIONS: Section[] = [
     paragraphs: [
       {
         text:
-          "Lechuga is a chat assistant, the kind where you type a question into a box and get an answer, with your past chats down the left side so you can come back to them. Under the hood it runs open source AI models (currently GLM 5.3 Flash and GLM 5.3 from Z.ai, DeepSeek V4.1 Flash, Kimi K2.7 Code from Moonshot, and Qwen 3.8 27B from Alibaba) on Cloudflare's infrastructure.",
+          "Lechuga is a chat assistant, the kind where you type a question into a box and get an answer, with your past chats down the left side so you can come back to them. Under the hood it runs open source AI models (currently DeepSeek V4.1 Flash, Inkling 2 Small from Thinking Machines, Gemma 4 from Google, GLM 5.3 from Z.ai, and Qwen 3.8 27B from Alibaba) on Cloudflare's infrastructure.",
       },
       {
         text:
@@ -102,7 +103,7 @@ export const HOME_SECTIONS: Section[] = [
       {
         lead: "The models are good, though not the very best.",
         text:
-          "On Artificial Analysis's independent Intelligence Index, GLM 5.3 Flash, the model Lechuga uses by default, scores 28, and DeepSeek V4.1 Flash 32. The very best models from Google, Anthropic and OpenAI score 57 to 59, and cost more than ten times as much per task to get there (October 2026). You'll notice the difference on hard coding and research problems, and on most everyday things you won't.",
+          "On Artificial Analysis's independent Intelligence Index, DeepSeek V4.1 Flash, the model Lechuga uses by default, scores 32, and Inkling 2 Small 31. The very best models from Google, Anthropic and OpenAI score 57 to 59, and cost more than ten times as much per task to get there (October 2026). You'll notice the difference on hard coding and research problems, and on most everyday things you won't.",
         source: { label: "artificialanalysis.ai", href: "https://artificialanalysis.ai/leaderboards/models" },
       },
       {
@@ -268,18 +269,29 @@ export function HomePage({ models, selectedModel, onSelectModel, onSend, onSignI
           It's also a chat assistant that runs open source AI models on a US company's servers. For friends and
           family.
         </p>
-        <Composer
-          streaming={sending}
-          models={models}
-          selectedModel={selectedModel}
-          modelLocked
-          modelLockedTitle="The free chat uses this model. With an account you can pick."
-          placeholder={placeholder}
-          onSelectModel={onSelectModel}
-          onSend={(content) => void send(content)}
-          onStop={() => {}}
-          sendLabel="Try it"
-        />
+        {/* The free chat needs the bot check, and Turnstile only loads on web
+            pages; the installed iOS and Android app can't run it, so there
+            the box gives way to sign-in (worker/src/trial.ts). */}
+        {NATIVE ? (
+          <div className="hero-actions">
+            <button type="button" className="hero-btn" onClick={onSignIn}>
+              Sign in to chat
+            </button>
+          </div>
+        ) : (
+          <Composer
+            streaming={sending}
+            models={models}
+            selectedModel={selectedModel}
+            modelLocked
+            modelLockedTitle="The free chat uses this model. With an account you can pick."
+            placeholder={placeholder}
+            onSelectModel={onSelectModel}
+            onSend={(content) => void send(content)}
+            onStop={() => {}}
+            sendLabel="Try it"
+          />
+        )}
         <div className="hero-actions">
           <a className="hero-btn" href="#what-it-is">
             How it works

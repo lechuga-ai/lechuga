@@ -4,6 +4,7 @@ import { sendEmail } from "./email";
 import { requestReceivedEmail } from "./email/templates";
 import { normalizeEmail } from "./invites";
 import { passesBotCheck } from "./turnstile";
+import { recordVisitorUse, today, visitorHash, visitorUsesToday } from "./visitor";
 import config from "../config.json";
 
 const MAX_BODY = 2000;
@@ -22,6 +23,19 @@ async function publicFormsFull(env: AppEnv["Bindings"]): Promise<boolean> {
   return (row?.n ?? 0) >= config.limits.public_requests_per_day;
 }
 const FULL_MESSAGE = "we've had more of these today than we can read. Write to hello@lechuga.ai instead.";
+
+// And a ceiling per visitor (visitor.ts: a salted hash of the address and
+// the day), so one address can't use up the day's quota for everyone. The
+// bot check lets the native apps through on their Origin header, which
+// anyone can send, so this is the limit that holds against a script.
+const PER_VISITOR = config.limits.public_form_per_visitor_per_day;
+const VISITOR_FULL_MESSAGE = "that's enough of these from here for one day. Write to hello@lechuga.ai instead.";
+
+async function visitorToday(c: { env: AppEnv["Bindings"]; req: { header: (name: string) => string | undefined } }): Promise<{ visitor: string; day: string; full: boolean }> {
+  const day = today();
+  const visitor = await visitorHash(c.env, c.req.header("cf-connecting-ip") ?? "local", day);
+  return { visitor, day, full: (await visitorUsesToday(c.env, "form", visitor, day)) >= PER_VISITOR };
+}
 
 function clean(raw: unknown, max: number): string {
   return typeof raw === "string" ? raw.trim().slice(0, max) : "";
@@ -47,6 +61,8 @@ accessRequests.post("/", async (c) => {
     .bind(email)
     .first();
   if (open) return c.json({ ok: true });
+  const { visitor, day, full } = await visitorToday(c);
+  if (full) return c.json({ error: VISITOR_FULL_MESSAGE }, 429);
   if (await publicFormsFull(c.env)) return c.json({ error: FULL_MESSAGE }, 429);
 
   await c.env.DB.prepare(
@@ -54,6 +70,7 @@ accessRequests.post("/", async (c) => {
   )
     .bind(crypto.randomUUID(), email, text, Date.now())
     .run();
+  await recordVisitorUse(c.env, "form", visitor, day);
 
   // Confirmation is best effort; the request is stored either way.
   c.executionCtx.waitUntil(
@@ -73,6 +90,8 @@ feedbackRequests.post("/", async (c) => {
 
   const text = clean(body?.body, MAX_BODY);
   if (!text) return c.json({ error: "the note is empty" }, 400);
+  const { visitor, day, full } = await visitorToday(c);
+  if (full) return c.json({ error: VISITOR_FULL_MESSAGE }, 429);
   if (await publicFormsFull(c.env)) return c.json({ error: FULL_MESSAGE }, 429);
   // Optional: an empty string satisfies the column and just means anonymous.
   const email = normalizeEmail(body?.email) ?? "";
@@ -82,6 +101,7 @@ feedbackRequests.post("/", async (c) => {
   )
     .bind(crypto.randomUUID(), email, text, Date.now())
     .run();
+  await recordVisitorUse(c.env, "form", visitor, day);
   return c.json({ ok: true });
 });
 

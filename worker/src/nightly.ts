@@ -5,6 +5,7 @@ import { splitMessage } from "./attachments";
 import { loadMemory, parseRemembered, rememberRequest, saveMemory } from "./memory";
 import { systemPrompt } from "./prompt";
 import { defaultBot } from "./bots";
+import { DEFAULT_MODEL } from "./models";
 import config from "../config.json";
 
 // The overnight memory pass. Once a night (a cron trigger in wrangler.toml,
@@ -27,7 +28,7 @@ import config from "../config.json";
 // curl -X POST "http://localhost:8787/__scheduled" fires it too.
 
 const N = config.nightly;
-const MODEL = config.models[0].id;
+const MODEL = DEFAULT_MODEL;
 const DAY = 24 * 60 * 60 * 1000;
 
 export type NightlyOutcome = { candidates: number; trained: number; skipped: number; failed: number };
@@ -74,11 +75,14 @@ async function trainOne(env: Env, userId: string, now: number): Promise<boolean>
   if (creditsEnforced(env) && account.balance <= 0) return false;
 
   // Since the last pass, but never more than two days back: the first night
-  // shouldn't read someone's whole history at their expense.
+  // shouldn't read someone's whole history at their expense. Only turns the
+  // person typed themselves (or the replies, which carry no user_id): a
+  // chat a deleted seat started is theirs now (seats.ts), but what the seat
+  // said is not for their memory, the same as the candidate query above.
   const since = Math.max(memory.trainedAt ?? 0, now - 2 * DAY);
   const { results: rows } = await env.DB.prepare(
     `SELECT c.id AS chat_id, c.title, m.role, m.content FROM messages m JOIN chats c ON c.id = m.chat_id
-     WHERE c.user_id = ?1 AND m.created_at > ?2
+     WHERE c.user_id = ?1 AND m.created_at > ?2 AND (m.user_id IS NULL OR m.user_id = c.user_id)
        AND NOT EXISTS (SELECT 1 FROM chat_members cm WHERE cm.chat_id = c.id)
      ORDER BY c.updated_at DESC, m.created_at ASC`
   )

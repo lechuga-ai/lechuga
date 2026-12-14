@@ -19,6 +19,17 @@ const EFFORT_DETAIL: Record<string, string> = {
   high: "It thinks for as long as it needs. This is the slowest and costs the most. It is the one to choose for a genuinely hard problem, where the extra care pays off.",
 };
 
+// A model's price next to the default's, on the output rate (replies are
+// most of any bill): "about 4× the cost", "about the same cost", "about a
+// quarter of the cost".
+function costNextToDefault(ratio: number): string {
+  if (ratio >= 1.5) return `about ${Math.round(ratio)}× the cost`;
+  if (ratio > 0.75) return "about the same cost";
+  const nth = Math.round(1 / ratio);
+  const word = { 2: "half", 3: "a third of", 4: "a quarter of" }[nth as 2 | 3 | 4] ?? `a ${nth}th of`;
+  return `about ${word} the cost`;
+}
+
 // The "?" beside the model name: what a model is, which ones are here and
 // what each is for, and what the effort setting does to the answer and the
 // price. Written for someone using a chat assistant for the first time.
@@ -50,13 +61,12 @@ export function ModelHelp({ models, selectedModel, onClose }: Props) {
         </p>
         <ul className="model-help-list">
           {shown.map((m) => {
-            // Replies are most of any bill, so compare on the output rate.
-            const times = base ? Math.round(m.credit_per_million_completion_tokens / base.credit_per_million_completion_tokens) : 1;
+            const ratio = base ? m.credit_per_million_completion_tokens / base.credit_per_million_completion_tokens : 1;
             return (
               <li key={m.id} className={m.id === selectedModel ? "selected" : ""}>
                 <span className="model-help-name">
                   {m.label}
-                  <span className="model-help-cost">{m.id === base?.id ? "our default" : `about ${times}× the cost`}</span>
+                  <span className="model-help-cost">{m.id === base?.id ? "our default" : costNextToDefault(ratio)}</span>
                 </span>
                 {m.blurb && <span className="model-help-blurb">{m.blurb}</span>}
               </li>

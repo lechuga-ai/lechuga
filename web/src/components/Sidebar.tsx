@@ -45,6 +45,9 @@ type Props = {
   onSelect: (id: string) => void;
   // New chat, from a bot's dots: the start page, with that bot.
   onNewChat: (botId: string) => void;
+  // The bot the New chat button at the top starts with: the one the app is
+  // on (App.tsx selectedBot), falling back to Seed.
+  selectedBotId: string | null;
   onDelete: (id: string) => void;
   me: Me;
   // Live balance (App refreshes it after every reply); me.balance is only
@@ -84,6 +87,7 @@ export function Sidebar({
   open,
   onSelect,
   onNewChat,
+  selectedBotId,
   onDelete,
   me,
   balance,
@@ -155,6 +159,9 @@ export function Sidebar({
   // Seed's); then the ones others have shared with me, whichever bot
   // they're with. A search looks across all of them.
   const seedId = bots.find((b) => b.is_default)?.id ?? null;
+  // Where the New chat button goes: the bot I'm on if it's still in the
+  // list, else Seed, else (a seat with one shared bot) the first bot there is.
+  const newChatBot = bots.find((b) => b.id === selectedBotId)?.id ?? seedId ?? bots[0]?.id ?? null;
   // Under a bot I own: every chat with it, mine and (with their face) the
   // ones people I've shared it with started. Under a bot shared with me:
   // my own chats with it.
@@ -252,7 +259,15 @@ export function Sidebar({
           Lechuga <span className="alpha" title="Early days: rough edges expected">alpha</span>
         </span>
       </div>
-      {/* Search first: it looks across every chat, whichever bot. */}
+      {/* New chat, always in reach, with the bot I'm on: on a phone the
+          drawer is the only way to one, and it shouldn't take a hunt through
+          a bot's dots. Hidden until the bots have loaded, since it needs one. */}
+      {newChatBot && (
+        <button type="button" className="new-chat-btn" onClick={() => onNewChat(newChatBot)}>
+          <span className="new-chat-plus">+</span> New chat
+        </button>
+      )}
+      {/* Then search: it looks across every chat, whichever bot. */}
       <input
         className="chat-search"
         type="search"

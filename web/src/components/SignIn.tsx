@@ -282,7 +282,9 @@ export function SignInCard({ callbackURL, inviteToken = null, startOnRequest = f
           <p>
             Check <strong>{email.trim()}</strong> for a sign-in link from hello@lechuga.ai.
           </p>
-          <p className="signin-hint">It works once and expires in 15 minutes. Look in spam if it's slow.</p>
+          <p className="signin-hint">
+            It works once and expires in 15 minutes. Look in spam if it's slow. If there's no account for that address, the email says so instead.
+          </p>
           <button type="button" className="signin-link" onClick={() => setView("signin")}>
             use a different email
           </button>
@@ -316,7 +318,7 @@ export function SignInCard({ callbackURL, inviteToken = null, startOnRequest = f
             </button>
           </div>
           <p className="signin-hint">
-            It works once and expires in 10 minutes. Look in spam if it's slow.{" "}
+            It works once and expires in 10 minutes. Look in spam if it's slow. If there's no account for that address, the email says so instead.{" "}
             <button
               type="button"
               className="signin-link"

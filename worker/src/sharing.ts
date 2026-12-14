@@ -1,8 +1,9 @@
 import { Hono } from "hono";
 import type { AppEnv, ChatRow, Env } from "./types";
 import { createInvite, lapsedInviteFrom, normalizeEmail, pendingInviteFor } from "./invites";
-import { sendEmail } from "./email";
 import { chatSharedEmail } from "./email/templates";
+import { withCurrentModel } from "./models";
+import { notify } from "./notify";
 import config from "../config.json";
 
 // Shared chats. A chat has one owner (chats.user_id), who is the only one who
@@ -64,7 +65,10 @@ export async function chatAccess(env: Env, chatId: string, userId: string, seat:
     .bind(chatId, userId, seat ? 1 : 0)
     .first<ChatRow & { is_member: number; owns_bot: number }>();
   if (!row) return null;
-  const { is_member, owns_bot, ...chat } = row;
+  const { is_member, owns_bot, ...stored } = row;
+  // On the model it runs on today, not the one it was started on, if that
+  // one has since been retired (models.ts).
+  const chat = withCurrentModel(stored);
   // Starting a chat with a public bot makes it mine to read and write, but
   // the bot's owner pays for it and reads it (as for any shared bot); only
   // the bot's owner or the person who started it counts as its owner.
@@ -118,7 +122,7 @@ export async function roster(env: Env, chat: ChatRow, forOwner: boolean): Promis
 // first) so the list can show faces; so does a chat someone else started
 // with my bot, so I can see whose it is.
 export async function listChats(env: Env, userId: string): Promise<(ChatRow & { people?: Person[] })[]> {
-  const [{ results: chats }, { results: memberRows }] = await Promise.all([
+  const [{ results: stored }, { results: memberRows }] = await Promise.all([
     env.DB.prepare(
       `SELECT c.* FROM chats c WHERE ${startedAndKept("c", "?1")}
        UNION
@@ -139,6 +143,7 @@ export async function listChats(env: Env, userId: string): Promise<(ChatRow & { 
       .bind(userId)
       .all<{ chat_id: string; user_id: string }>(),
   ]);
+  const chats = stored.map(withCurrentModel);
   const membersOf = new Map<string, string[]>();
   for (const r of memberRows) membersOf.set(r.chat_id, [...(membersOf.get(r.chat_id) ?? []), r.user_id]);
   // A chat someone else started with my bot: its starter is its face.
@@ -193,36 +198,58 @@ sharing.post("/chats/:id/members", async (c) => {
   }
 
   const sharerName = c.get("username") ? `@${c.get("username")}` : c.get("userName") || "Someone";
-  let target: { id: string; email: string } | null;
   if (who.includes("@")) {
+    // By address, whether or not it has an account: the share waits
+    // (chat_pending_shares) and is picked up the next time that account,
+    // new or existing, loads (me.ts). The same answer either way, down to
+    // the invite question, so sharing can't be used to find out who's on
+    // Lechuga; what differs is kept out of sight. An invite already waiting
+    // for the address, from anyone, is reused as it is. One the owner sent
+    // before that has lapsed is renewed, which costs nothing, so it isn't
+    // asked about. Otherwise it takes one of the owner's invites, with
+    // their say-so, if the address turns out to need one.
     const email = normalizeEmail(who);
     if (!email) return c.json({ error: "that doesn't look like an email address" }, 400);
-    target = await c.env.DB.prepare("SELECT id, email FROM user WHERE lower(email) = ?").bind(email).first<{ id: string; email: string }>();
-    if (!target) {
-      // No account yet: the share waits for them. An invite already waiting
-      // for that address, from anyone, is reused as it is. One the owner sent
-      // before that has lapsed is renewed, which costs nothing, so it isn't
-      // asked about. Otherwise it takes one of the owner's invites, and only
-      // with their say-so.
-      const waiting = await c.env.DB.prepare("SELECT 1 AS one FROM chat_pending_shares WHERE chat_id = ? AND email = ?").bind(chat.id, email).first();
-      if (waiting) return c.json({ error: "this chat is already waiting for that address" }, 400);
-      if (!(await pendingInviteFor(c.env, email))) {
-        if (body?.useInvite !== true && !(await lapsedInviteFrom(c.env, userId, email))) {
-          const me = await c.env.DB.prepare("SELECT invites_remaining FROM user WHERE id = ?").bind(userId).first<{ invites_remaining: number }>();
-          return c.json({ error: "that address doesn't have an account yet", code: "needs_invite", invitesRemaining: me?.invites_remaining ?? 0 }, 409);
+    const known = await c.env.DB.prepare("SELECT id, email FROM user WHERE lower(email) = ? AND seat_of IS NULL").bind(email).first<{ id: string; email: string }>();
+    if (known?.id === userId) return c.json({ error: "that's you" }, 400);
+    const [waiting, already] = await Promise.all([
+      c.env.DB.prepare("SELECT 1 AS one FROM chat_pending_shares WHERE chat_id = ? AND email = ?").bind(chat.id, email).first(),
+      known ? c.env.DB.prepare("SELECT 1 AS one FROM chat_members WHERE chat_id = ? AND user_id = ? AND removed_at IS NULL").bind(chat.id, known.id).first() : null,
+    ]);
+    if (waiting || already) return c.json({ error: "this chat is already shared with, or waiting for, that address" }, 400);
+    if (!(await pendingInviteFor(c.env, email))) {
+      if (!(await lapsedInviteFrom(c.env, userId, email))) {
+        const me = await c.env.DB.prepare("SELECT invites_remaining FROM user WHERE id = ?").bind(userId).first<{ invites_remaining: number }>();
+        if (body?.useInvite !== true || (me?.invites_remaining ?? 0) <= 0) {
+          return c.json({ error: "that address may not have an account yet", code: "needs_invite", invitesRemaining: me?.invites_remaining ?? 0 }, 409);
         }
+      }
+      if (!known) {
         const invited = await createInvite(c.env, { email, inviterId: userId, inviterName: sharerName, sharedChat: true });
         if (!invited.ok) return c.json({ error: invited.reason }, 400);
       }
-      await c.env.DB.prepare("INSERT INTO chat_pending_shares (id, chat_id, email, added_by, created_at) VALUES (?, ?, ?, ?, ?)")
-        .bind(crypto.randomUUID(), chat.id, email, userId, Date.now())
-        .run();
-      return c.json({ roster: await roster(c.env, chat, true), waitingFor: email });
     }
-  } else {
-    target = await c.env.DB.prepare("SELECT id, email FROM user WHERE lower(username) = ?").bind(who.toLowerCase()).first<{ id: string; email: string }>();
-    if (!target) return c.json({ error: `nobody here goes by @${who}` }, 404);
+    await c.env.DB.prepare("INSERT INTO chat_pending_shares (id, chat_id, email, added_by, created_at) VALUES (?, ?, ?, ?, ?)")
+      .bind(crypto.randomUUID(), chat.id, email, userId, Date.now())
+      .run();
+    // Someone with an account hears now, by mail (once per chat, and so many
+    // a day per sender: notify.ts); a newcomer's invite email says it.
+    if (known) {
+      c.executionCtx.waitUntil(
+        notify(c.env, {
+          senderId: userId,
+          recipient: known.id,
+          ref: `chat:${chat.id}`,
+          to: known.email,
+          mail: chatSharedEmail({ sharerName, title: chat.title, url: `${c.env.BASE_URL}/c/${chat.id}` }),
+        }).catch((err) => console.error("share email failed", err))
+      );
+    }
+    return c.json({ roster: await roster(c.env, chat, true), waitingFor: email });
   }
+
+  const target = await c.env.DB.prepare("SELECT id, email FROM user WHERE lower(username) = ?").bind(who.toLowerCase()).first<{ id: string; email: string }>();
+  if (!target) return c.json({ error: `nobody here goes by @${who}` }, 404);
 
   if (target.id === userId) return c.json({ error: "that's you" }, 400);
   // A seat (seats.ts) goes where the account that made it puts it, nowhere else.
@@ -241,10 +268,16 @@ sharing.post("/chats/:id/members", async (c) => {
     // Moves it to the top of their sidebar, where they'll notice it.
     c.env.DB.prepare("UPDATE chats SET updated_at = ? WHERE id = ?").bind(now, chat.id),
   ]);
+  // Told once per chat, however many times they're removed and re-added,
+  // and so many a day per sender (notify.ts).
   c.executionCtx.waitUntil(
-    sendEmail(c.env, { to: target.email, ...chatSharedEmail({ sharerName, title: chat.title, url: `${c.env.BASE_URL}/c/${chat.id}` }) }).catch((err) =>
-      console.error("share email failed", err)
-    )
+    notify(c.env, {
+      senderId: userId,
+      recipient: target.id,
+      ref: `chat:${chat.id}`,
+      to: target.email,
+      mail: chatSharedEmail({ sharerName, title: chat.title, url: `${c.env.BASE_URL}/c/${chat.id}` }),
+    }).catch((err) => console.error("share email failed", err))
   );
   return c.json({ roster: await roster(c.env, chat, true) });
 });

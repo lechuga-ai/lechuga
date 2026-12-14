@@ -43,16 +43,24 @@ export type AppEnv = { Bindings: Env; Variables: Vars };
 
 // Rates are credits (1 credit = $0.0001) per million tokens, and must equal
 // Cloudflare's price times costs.markup. A retired model is gone from the
-// picker and can't start a chat, but chats already on it still load, run and
-// are charged at its own rate. blurb is our plain opinion of what the model
-// is good for, shown in the composer's model guide.
+// picker and can't start a chat. Chats already on it carry on with the model
+// its replaced_by names, charged at that model's rate (models.ts); Cloudflare
+// stops serving a retired model outright, so without one those chats would
+// never answer again. blurb is our plain opinion of what the model is good
+// for, shown in the composer's model guide.
 export type ModelConfig = {
   id: string;
   label: string;
   blurb?: string;
   // Can look at pictures (attachments.ts).
   vision?: boolean;
+  // What to send for each of our effort ids when the model doesn't take
+  // low/medium/high as is; empty when it takes no effort setting (gateway.ts).
+  // The values allow undefined because that's how TypeScript reads an empty
+  // {} in config.json next to the filled-in ones.
+  reasoning_effort?: Record<string, string | undefined>;
   retired?: boolean;
+  replaced_by?: string;
   credit_per_million_prompt_tokens: number;
   credit_per_million_completion_tokens: number;
 };
@@ -142,6 +150,15 @@ export type AppConfig = {
     public_requests_per_day: number;
     chat_members: number;
     seats_per_account: number;
+    // The most bots one account may make (bots.ts): each creation is a
+    // model call the house pays for.
+    bots_per_account: number;
+    // The most emails one account's doings (shares, pointers) may send in a
+    // UTC day (notify.ts).
+    notifications_per_day: number;
+    // The most times one visitor without an account may use the public
+    // forms in a day (requests.ts, visitor.ts).
+    public_form_per_visitor_per_day: number;
     avatar_chars: number;
     max_manual_grant: number;
   };

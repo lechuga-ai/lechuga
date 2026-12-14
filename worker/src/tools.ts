@@ -29,6 +29,12 @@ export type ToolDef = {
   // True for a tool that acts on the person's behalf (writes to their
   // memory): only offered while nothing external has been read this reply.
   trustedOnly?: boolean;
+  // The argument that is a web address to fetch. Once something external
+  // has been read this reply, the tool only runs on addresses the person
+  // typed or a search returned (reply.ts): a page can tell the model to
+  // fetch an address of its own making, with anything the model knows
+  // packed into it.
+  urlArg?: string;
   run: (env: Env, args: Record<string, unknown>) => Promise<ToolOutcome>;
 };
 
@@ -125,6 +131,7 @@ const readPage: ToolDef = {
   },
   available: () => true,
   external: true,
+  urlArg: "url",
   label: (args) => `Read: ${hostOf(String(args.url ?? ""))}`,
   // Not hostOf: that falls back to the raw string so the chat has something
   // to show, and the raw string is whatever the model made up. Stored, it
@@ -161,8 +168,11 @@ const readPage: ToolDef = {
     }
     if (!res.ok) return { result: `${url.hostname} answered ${res.status}.`, ok: false, ...free };
     const type = res.headers.get("content-type") ?? "";
-    const raw = await res.arrayBuffer();
-    if (raw.byteLength > T.read_page.max_bytes) return { result: "That page is too large to read.", ...free };
+    // Read up to the cap and no further: the page chose its own size, and
+    // a hostile one could otherwise pour hundreds of megabytes into the
+    // worker's memory before a check that waited for the whole body.
+    const raw = await readUpTo(res, T.read_page.max_bytes);
+    if (raw === null) return { result: "That page is too large to read.", ...free };
     let text: string;
     if (type.includes("text/plain") || type.includes("markdown")) {
       text = new TextDecoder().decode(raw);
@@ -221,6 +231,38 @@ class RefusedAddress extends Error {}
 // check as the first address: a public page can answer with a redirect to
 // somewhere private, and with redirect: "follow" the runtime would go there
 // unasked. Returns the response and the address it finally came from.
+// The body, whole, if it fits in maxBytes; null as soon as it's clear it
+// won't, from the declared length or from the bytes themselves, with the
+// rest of the download cancelled.
+async function readUpTo(res: Response, maxBytes: number): Promise<ArrayBuffer | null> {
+  const declared = Number(res.headers.get("content-length"));
+  if (declared > maxBytes) {
+    await res.body?.cancel();
+    return null;
+  }
+  if (!res.body) return new ArrayBuffer(0);
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.byteLength;
+  }
+  return out.buffer;
+}
+
 async function fetchPublic(start: URL): Promise<{ res: Response; url: URL }> {
   let url = start;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
